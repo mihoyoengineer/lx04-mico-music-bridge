@@ -98,8 +98,11 @@ public final class LxHook {
         if (overrideScriptPath != null && new java.io.File(overrideScriptPath).exists()) return overrideScriptPath;
         return new java.io.File(STAR_DEFAULT).exists() ? STAR_DEFAULT : SOURCE_PATH;
     }
-    private static final long CACHE_TTL = 20L * 60L * 1000L; // 20 分钟缓存，避免 vkey 过期
-    private static final long CACHE_TRUST_AGE = 5L * 60L * 1000L; // 5 分钟内缓存直接复用，过期缓存先探测再播放
+    // v8.9.15: 缓存代际 + 上游指纹（标题/歌手/时长/来源）共同组成键；TTL 缩短到 10 分钟，
+    // 超过 2 分钟先探测直链再播放，减少错误解析在重复点播中长时间“复读”。
+    private static final String CACHE_GENERATION = "v8915";
+    private static final long CACHE_TTL = 10L * 60L * 1000L;
+    private static final long CACHE_TRUST_AGE = 2L * 60L * 1000L;
     private static final long RESOLVE_BUDGET_MS = 15000L; // 单次点播总预算，防止多音源顺序兜底无限拖长
     private static final long RESOLVE_TEST_BUDGET_MS = 20000L;
     private static final int URL_PROBE_TIMEOUT_MS = 4000;
@@ -568,6 +571,18 @@ public final class LxHook {
         return resolveWithCache(m, -1, RESOLVE_TEST_BUDGET_MS);
     }
 
+    /**
+     * v8.9.15: 缓存键包含上游指纹：规范化标题 + 歌手 + 时长(秒) + 来源。
+     * 同一标题/歌手的不同版本（例如整曲与现场/片段）时长或来源不同，不再共用一条解析结果。
+     */
+    private static String cacheKeyFor(Meta m) {
+        String rawT = m == null || m.title == null ? "" : m.title.trim();
+        String rawA = m == null || m.artist == null ? "" : m.artist.trim();
+        long dur = parseDurSec(m == null ? null : m.duration);
+        String origin = m == null || m.cpOrigin == null ? "" : m.cpOrigin.trim().toLowerCase();
+        return CACHE_GENERATION + "|" + normalizeTitle(rawT) + "|" + normalizeTitle(rawA) + "|" + (dur > 0 ? dur : 0L) + "|" + origin;
+    }
+
     // 正常点播入口：绑定 playSeq 与总预算，切歌后旧解析会尽快退出。
     private static String resolveWithCache(Meta m, int seq) throws Exception {
         return resolveWithCache(m, seq, RESOLVE_BUDGET_MS);
@@ -576,12 +591,12 @@ public final class LxHook {
     private static String resolveWithCache(Meta m, int seq, long budgetMs) throws Exception {
         String rawT = m.title == null ? "" : m.title.trim();
         String rawA = m.artist == null ? "" : m.artist.trim();
-        // v8.9.14: 缓存代际升级，丢弃旧规则下可能解析错误的缓存条目
-        String ck = "v8914|" + normalizeTitle(rawT) + "|" + normalizeTitle(rawA);
+        String ck = cacheKeyFor(m);
         long now = System.currentTimeMillis();
         CacheItem ci = urlCache.get(ck);
         if (usableCachedUrl(ci, now)) {
             rememberCachedPick(ci, m.audioId, rawT, rawA);
+            Log.i(TAG, "Cache hit: " + trimTts(rawT) + " - " + trimTts(rawA) + " -> " + trimTts(ci.title) + " - " + trimTts(ci.artist) + " age=" + ((now - ci.time) / 1000L) + "s");
             return ci.url;
         }
         if (ci != null) urlCache.remove(ck);
@@ -590,6 +605,7 @@ public final class LxHook {
         now = System.currentTimeMillis();
         if (usableCachedUrl(ci, now)) {
             rememberCachedPick(ci, m.audioId, rawT, rawA);
+            Log.i(TAG, "Cache hit(disk): " + trimTts(rawT) + " - " + trimTts(rawA) + " -> " + trimTts(ci.title) + " - " + trimTts(ci.artist) + " age=" + ((now - ci.time) / 1000L) + "s");
             return ci.url;
         }
         if (ci != null) urlCache.remove(ck);
@@ -1381,7 +1397,7 @@ public final class LxHook {
                 java.util.Iterator<String> it = root.keys();
                 while (it.hasNext()) {
                     String k = it.next();
-                    if (!k.startsWith("v8914|")) continue;
+                    if (!k.startsWith(CACHE_GENERATION + "|")) continue;
                     JSONObject o = root.optJSONObject(k);
                     if (o == null) continue;
                     long t = o.optLong("t", 0);

@@ -1,6 +1,6 @@
 # 架构与关键算法
 
-本文描述 v8.9.14 快照的设计。它是逆向改造记录，不是小米官方接口文档；所有类名/方法名以 LX04 App `2.31.12` 的 DEX 为准。具体测试曲目、歌手与个人收听记录不在公开文档范围内。
+本文描述 v8.9.15 快照的设计。它是逆向改造记录，不是小米官方接口文档；所有类名/方法名以 LX04 App `2.31.12` 的 DEX 为准。具体测试曲目、歌手与个人收听记录不在公开文档范围内。
 
 ## 1. 运行位置与钩子
 
@@ -140,14 +140,16 @@ best=null 或 canonical 与 best 歌手不同
 
 ## 6. 缓存与调试钩子
 
-- URL 缓存键：`v8914|normalizeTitle(title)|normalizeTitle(artist)`；磁盘文件 `/data/data/com.xiaomi.micolauncher/files/lx_url_cache.json`。
-- 只接受当前代际前缀的盘缓存；重启后保留原始时间戳（不伪造新时间）。
-- 缓存条目包含解析后的 `title/artist/via/songId/album/albumId/cover/url/time`，回放时 `rememberCachedPick` 恢复状态并同样回写界面。
+- 缓存代际集中在 `CACHE_GENERATION = "v8915"`；URL 缓存键为 `CACHE_GENERATION|normalizeTitle(title)|normalizeTitle(artist)|parseDurSec(duration)|cpOrigin.trim().toLowerCase()`，同一标题/歌手的不同时长或来源不共用解析结果；磁盘文件 `/data/data/com.xiaomi.micolauncher/files/lx_url_cache.json`。
+- `CACHE_TTL = 10 分钟`，`CACHE_TRUST_AGE = 2 分钟`：2 分钟内直接复用；超过 2 分钟先做 Range 探测，失效则删除并重新解析；超过 10 分钟一律重新解析。未命中/过期时重新解析，命中时打印 `Cache hit` 或 `Cache hit(disk)`（含请求 → 解析结果与年龄），与 `KW meta unified`/`KW original override` 日志可区分。
+- 只接受当前代际前缀的盘缓存；重启后保留原始时间戳（不伪造新时间）。重新部署会删除磁盘缓存文件；`resolveTest` 带 `scriptPath` 会清空内存缓存；修改选版规则时必须同步升级 `CACHE_GENERATION`。
+- 缓存条目包含解析后的 `title/artist/via/songId/album/albumId/cover/url/time`，回放时 `rememberCachedPick` 恢复状态并同样回写界面。`midCache` 目前只加载/保存、未参与 QQ mid 解析。
 - 调试触发器：shell/root 写 `/data/local/tmp/lx_play_cmd.json`（`resolveTest`、`ttsTest`、`tracks`、`voicePlayTest` 等），结果写到 `/data/data/com.xiaomi.micolauncher/files/lx_*result.json` 与 `lx_status.json`。`scripts/qa/resolve_probe.py` 使用其中的 `resolveTest`。
 
 ## 7. 已知边界（重要）
 
 - 启发式无法理解用户原始问句；同名/翻唱/版本偏好可能猜错。
+- 缓存是错误结果的放大器：同一上游指纹若被规则判错，缓存会在 TTL 内（最多 10 分钟，重新部署前）让重复请求直接返回同一错误结果（命中耗时约 0–2ms），看起来像“每次都卡在同一个错误”。缓存命中日志可用于区分是复用旧结果还是重新解析错了；修复规则后需同步升级缓存代际。
 - `strongCanonical` 门槛 4 是经验值：若另一首歌的榜首歌手确实有 ≥4 条同歌手同标题干净条目，而用户点名的是另一位版本作者，仍可能被榜首覆盖。
 - 某个同名场景被固定偏向纯歌名榜首的特定版本；想听另一位歌手的版本时，当前规则可能仍给榜首版。
 - 衍生版本规则会覆盖“不同歌手的 Live/钢琴/翻唱”；专门想听某个现场翻唱时，可能被回退到原唱。
