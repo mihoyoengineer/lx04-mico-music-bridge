@@ -1,0 +1,41 @@
+# build outputs and local tools (never publish binaries, APKs, keys or logs)
+build/
+tools/*
+!tools/README.md
+qa_out/
+__pycache__/
+*.pyc
+
+*.apk
+*.apk.idsig
+*.dex
+*.jar
+*.so
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+*.log
+*.txt
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.aac
+*.mp3
+*.m4a
+*.wav
+*.flac
+
+# local environment / secrets
+.env
+.env.*
+local/
+secrets/
+
+# IDE / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
